@@ -29,3 +29,15 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+# Runtime and tool artifacts
+.env.*
+!.env.example
+*.db-*
+*.sqlite3-*
+.mypy_cache/
+.ruff_cache/
+coverage.xml
+dist/
+build/
+*.egg-info/
+.local/

@@ -1,142 +1,70 @@
-# Architecture and Design Decisions
+# Architecture and design decisions
 
-## Overview
+Agentic Task and Knowledge Chatbot is a FastAPI service with conversational access to personal tasks and notes. A direct HTTP client can perform the same supported operations. Both paths use domain services and owner-scoped SQLAlchemy repositories.
 
-The project is designed as a modular FastAPI backend for an agentic chatbot. The architecture separates API concerns from business logic and persistence logic, making the code easier to understand, test, and extend.
+## Source layout
 
-The main design goal is to support a chatbot that can both respond conversationally and perform actions through backend tools.
+| Directory | Responsibility |
+| --- | --- |
+| `src/app/api/` | HTTP validation, JWT authentication, route handlers |
+| `src/app/schemas/` | Pydantic request, response, and validation models |
+| `src/app/services/` | Authentication, task and note behavior, conversation and provider orchestration |
+| `src/app/tools/` | Function definitions, argument validation, application dispatch |
+| `src/app/repositories/` | Owner-scoped queries and writes |
+| `src/app/db/` | SQLite sessions, schema initialization, account and domain records |
+| `src/app/core/` | Runtime settings and application errors |
 
-## High-Level Architecture
+## Request and tool flow
 
-The application follows a layered structure:
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as FastAPI
+    participant D as SQLite
+    participant P as OpenAI Responses API
 
-- **API layer**: receives HTTP requests and returns responses
-- **Service layer**: contains business logic and orchestration
-- **Repository layer**: handles database access
-- **Database layer**: manages persistence models and sessions
-- **Core layer**: manages configuration, logging, and exceptions
+    C->>A: POST /chat with bearer token
+    A->>D: Resolve account and owned conversation
+    A->>P: Send recent context and available functions
+    opt Model requests a function
+        P-->>A: Call ID, function name, and JSON arguments
+        A->>A: Validate function and arguments
+        A->>D: Execute against authenticated account
+        A->>P: Return result with matching call ID
+    end
+    P-->>A: Final assistant reply
+    A->>D: Save conversation messages
+    A-->>C: Reply and conversation ID
+```
 
-## Folder Structure Rationale
+The application advertises five server-defined functions. It validates each requested function and its arguments, then supplies the current account from the authenticated request. Records remain scoped to that account even if a model produces an ID belonging to another user.
 
-### `app/api`
-Contains route definitions and dependency wiring. This layer should stay thin and avoid heavy business logic.
+| Function | Effect |
+| --- | --- |
+| `create_task` | Create a task |
+| `list_tasks` | Read current tasks |
+| `update_task_status` | Update the status of an owned task |
+| `save_note` | Save a note with optional tags and importance |
+| `search_notes` | Search notes by keyword |
 
-### `app/services`
-Contains the main application behavior. This includes chatbot orchestration and domain services such as task or note handling.
+The provider request includes up to 15 prior messages, the current message, and function definitions. The agent executes at most five tool rounds per request. Follow-up requests resubmit the response items and supply the tool result with the model's call ID. Keeping this association explicit lets a wire-level test verify the request body and continuation even when a live model account is unavailable.
 
-### `app/repositories`
-Provides a clear abstraction between business logic and direct database access. Repositories keep query logic organized and reusable.
+## Authentication and ownership
 
-### `app/db`
-Defines session handling and database models. This keeps persistence concerns isolated from the rest of the application.
+Registration creates a user and issues a short-lived JWT. Sign-in verifies the password and issues the same token shape. The server checks the signature and expiration and loads the active account for protected requests. The validated account ID scopes conversations, tasks, and notes. Messages inherit ownership through their conversation.
 
-### `app/schemas`
-Contains request and response models. These schemas provide validation and clear API contracts.
+Repository filters enforce this rule for both the HTTP API and the agent. That shared boundary matters because model-generated tool requests reach the same data paths as direct client requests.
 
-### `app/core`
-Stores application-wide utilities such as configuration, logging, and exception helpers.
+## Persistence and failure behavior
 
-## Request Flow
+SQLite provides durable storage for a single API instance. The application initializes its schema at startup and preserves pre-upgrade rows. Unassigned legacy rows are hidden from account queries until an administrator establishes ownership outside the public API. [Data handling and upgrades](data-handling.md)
 
-A typical chatbot request follows this sequence:
+The model and SQLite have separate failure boundaries. A local task or note write can commit before a later model request fails. Check the current records after a failed chat turn before submitting the same action again. A future retry protocol could add request-level idempotency keys and an action log.
 
-1. The client sends a message to the chat endpoint.
-2. The route validates the request and forwards it to the chat service.
-3. The chat service loads conversation history if needed.
-4. The agent service prepares the model input.
-5. If the model selects a tool, the corresponding backend action is executed.
-6. The final assistant response is generated.
-7. The updated messages are stored in the database.
-8. The API returns the response to the client.
+## Verification
 
-## Why a Service Layer Was Used
+- Application tests exercise auth, ownership, direct operations, and conversations against a scratch SQLite database.
+- Scripted model responses exercise the action loop deterministically. An SDK transport check exercises the actual Responses API request shape.
+- The container smoke test checks API startup, readiness, and SQLite-backed routes using synthetic data.
 
-The service layer was introduced to avoid placing business logic directly inside route handlers. This improves:
-- readability
-- maintainability
-- reusability
-- testability
-
-For example, routes should not directly manage model orchestration or database query logic. Instead, they delegate to services and repositories.
-
-## Why a Repository Layer Was Used
-
-Repositories isolate persistence operations from business logic. This helps prevent tightly coupled code and makes it easier to:
-- update database queries later
-- replace the database backend
-- test business logic separately from storage logic
-
-## Agentic Design
-
-The chatbot is designed to be agentic rather than purely conversational. This means the model is not only used to generate text but also to decide when backend actions are needed.
-
-Examples of supported actions include:
-- creating tasks
-- updating tasks
-- creating notes
-- retrieving notes or tasks
-- storing conversation history
-
-This architecture reflects modern AI assistant design, where the chatbot acts as an orchestrator over tools and services.
-
-## Environment and Secrets Management
-
-Secrets and configuration are stored in environment variables and loaded through application settings. This is an important industrial practice because sensitive values such as API keys should never be hardcoded into source files.
-
-The `.env.example` file is included to show the required variables without exposing secrets.
-
-## Database Choice
-
-SQLite is used for this project because it provides a simple and lightweight setup for development and assessment purposes. It reduces operational overhead while still allowing persistent storage and structured query access.
-
-For a production-grade deployment, a more scalable database such as PostgreSQL would be more suitable.
-
-## Error Handling
-
-The application includes centralized exception handling in order to:
-- return consistent error responses
-- reduce duplication across routes
-- improve API reliability
-
-This approach helps keep route files cleaner and makes debugging easier.
-
-## Logging
-
-Logging is used to improve observability and debugging. In particular, tool execution and service activity should be logged so that agent behavior can be traced during development and testing.
-
-## Testing Strategy
-
-The project includes tests for the main API endpoints and domain functionality. This is important because agentic systems should not only be evaluated by manual conversation tests; they also need repeatable backend verification.
-
-The test design focuses on:
-- endpoint correctness
-- CRUD behavior
-- service interaction
-- agent flow validation through mocking
-
-## Design Trade-Offs
-
-Several trade-offs were made for simplicity and educational value:
-
-- SQLite was chosen over a production database
-- automatic schema creation was used instead of migrations
-- the chatbot backend was prioritized over building a frontend
-- external model behavior may be mocked in tests for reliability
-
-These decisions keep the project focused, understandable, and aligned with assessment goals.
-
-## Future Improvements
-
-Potential future improvements include:
-- authentication and authorization
-- database migrations with Alembic
-- async task queues
-- Docker-based deployment
-- richer observability
-- external tool integrations
-- role-based permissions
-- streaming responses
-
-## Conclusion
-
-The project architecture was designed to balance clarity, modularity, and practical agentic behavior. The result is a backend that demonstrates both AI integration and solid software engineering structure.
+The service is designed for loopback use. Remote deployment requires HTTPS, tighter abuse controls, and an explicit data retention policy. [Data handling](data-handling.md)
