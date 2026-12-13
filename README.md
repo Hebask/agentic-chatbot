@@ -1,226 +1,126 @@
-# Agentic Task & Knowledge Chatbot
+# Agentic Task and Knowledge Chatbot
 
-A modular **FastAPI-based agentic chatbot backend** that can both answer user queries and take actions using tools.
+[![CI](https://github.com/Hebask/agentic-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/Hebask/agentic-chatbot/actions/workflows/ci.yml)
+[![v0.1.0 test coverage 95%](https://img.shields.io/badge/v0.1.0_test_coverage-95%25-green)](https://github.com/Hebask/agentic-chatbot/actions/workflows/ci.yml)
 
-Unlike traditional chatbots, this system is designed to:
-- understand user intent
-- decide when actions are required
-- execute backend operations (tasks, notes, etc.)
-- persist and manage conversation state
+A FastAPI backend that turns conversational requests into task updates and saved notes. It keeps conversation history in SQLite so a user can return to a previous chat or manage their data through the API.
 
----
+The assistant uses the OpenAI Responses API to select from five typed tools. The backend validates tool arguments and checks record ownership before running an action. Authenticated users can also create tasks, search notes, and read their conversation history directly.
 
-## Project Objective
+## Architecture
 
-The goal of this project is to build a **fully functional agentic chatbot system** that demonstrates:
+```mermaid
+flowchart LR
+    client["API client"]
+    api["FastAPI routes"]
+    auth["JWT authentication"]
+    agent["Conversation service and agent"]
+    provider["OpenAI Responses API"]
+    tools["Validated task and note tools"]
+    data[("SQLite via SQLAlchemy")]
 
-- action-taking behavior (not just Q&A)
-- clean backend architecture
-- modular service design
-- proper separation of concerns
-- industrial-level coding practices
-
-This project reflects modern AI systems where chatbots act as **intelligent agents** capable of interacting with tools and workflows.
-
----
-
-## Features
-
-- FastAPI backend with automatic API documentation
-- Agentic chatbot with tool-calling workflow
-- Persistent conversation history
-- Task creation, listing, filtering, and updates
-- Note creation and keyword-based search
-- SQLite persistence using SQLAlchemy ORM
-- Environment-based configuration (`.env`)
-- Clean modular architecture (routes → services → repositories)
-- Automated testing using pytest
-
----
-
-## What Makes This Agentic?
-
-Unlike simple chatbots, this system follows an **agent workflow**:
-
-1. Receive user message
-2. Analyze intent using the language model
-3. Decide if a tool/action is needed
-4. Execute the tool (e.g., create task, fetch notes)
-5. Return a final response
-6. Store conversation history
-
-This allows the chatbot to:
-- create tasks
-- retrieve information
-- manage user data
-- behave as a functional assistant
-
----
-
-## Project Structure
-
-```text
-agentic-chatbot/
-├── app/
-│   ├── api/
-│   ├── core/
-│   ├── db/
-│   ├── repositories/
-│   ├── schemas/
-│   ├── services/
-│   ├── tools/
-│   └── main.py
-├── docs/
-│   ├── market_research.md
-│   ├── proposal.md
-│   └── architecture.md
-├── tests/
-├── .env.example
-├── README.md
-├── requirements.txt
-└── run.py
-```
-## Architecture Overview
-    The system follows a layered architecture:
-        - API Layer → Handles HTTP requests
-        - Service Layer → Contains business logic and agent orchestration
-        - Repository Layer → Manages database interactions
-        - Database Layer → Stores persistent data
-        - Tools Layer → Executes actions requested by the agent
-    
-    This separation improves:
-        - maintainability
-        - testability
-        - scalability
-
-## Requirements
-- Python 3.11+
-- OpenAI API key (or compatible endpoint)
-
-## Setup
-1. Create virtual environment
-```bash 
-python -m venv .venv
+    client --> api
+    api --> auth
+    auth --> agent
+    auth --> tools
+    agent --> provider
+    provider --> agent
+    agent --> tools
+    agent --> data
+    tools --> data
 ```
 
-2. Activate environment
-- Windows PowerShell
+FastAPI and Pydantic define the HTTP contract. SQLAlchemy stores user accounts, conversations, tasks, and notes. Docker Compose runs the API with a persistent SQLite volume. [Architecture and request flow](docs/architecture.md)
+
+## Run locally
+
+Create an environment file in the repository and generate a unique JWT signing key.
+
 ```bash
-.venv\Scripts\Activate.ps1
+cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
 ```
-- Windows CMD
+
+Set `JWT_SECRET_KEY` in `.env` to the generated value. Set `OPENAI_API_KEY` only to use `POST /chat`. Registration, sign-in, conversation management, tasks, and notes work with SQLite alone. The environment template lists the model and server settings. [.env.example](.env.example)
+
+### Docker Compose
+
 ```bash
-.venv\Scripts\activate
+docker compose up --build -d
+curl -fsS http://127.0.0.1:8000/ready
 ```
 
-3. Install dependencies
+The API binds to loopback port 8000. The SQLite volume survives container recreation. Reuse the signing key on restarts to keep unexpired sessions valid. [Data handling and upgrades](docs/data-handling.md)
+
+### Python
+
+Install Python 3.11 or later and uv, then run the API from the repository root.
+
 ```bash
-pip install -r requirements.txt
+uv sync --locked
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-4. Configure environment
-- Copy .env.example to .env and update values:
-        APP_NAME=Agentic Chatbot
-        APP_ENV=development
-        APP_DEBUG=true
-        APP_HOST=127.0.0.1
-        APP_PORT=8000
+## Try the API
 
-        DATABASE_URL=sqlite:///./agentic_chatbot.db
+Swagger UI is available at `http://127.0.0.1:8000/docs` and loads browser assets from jsDelivr. Use the checked-in schema for offline reference. `GET /health` checks whether the process responds. `GET /ready` checks SQLite readiness. [OpenAPI schema](openapi.json)
 
-        OPENAI_API_KEY=your_api_key_here
-        OPENAI_MODEL=gpt-5.4
-        OPENAI_BASE_URL=https://api.openai.com/v1
+![Local Swagger UI showing health checks, authentication, and protected chat routes](docs/images/local-api.png)
 
-## Running the Application
+The example below registers a disposable account, extracts its token, and creates a task. Choose a fresh synthetic email for another run.
+
 ```bash
-python run.py
+BASE_URL=http://127.0.0.1:8000
+DEMO_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+
+TOKEN=$(
+  printf '{"email":"portfolio-demo@example.com","full_name":"Demo User","password":"%s"}' "$DEMO_PASSWORD" |
+    curl -fsS "$BASE_URL/auth/register" -H 'Content-Type: application/json' --data-binary @- |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"]["access_token"])'
+)
+
+curl -fsS "$BASE_URL/tasks" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Review the API design","description":"Prepare a synthetic demo"}'
+
+curl -fsS "$BASE_URL/tasks" -H "Authorization: Bearer $TOKEN"
 ```
 
-## API Documentation
-    - Swagger UI: http://127.0.0.1:8000/docs
-    - ReDoc: http://127.0.0.1:8000/redoc
+With a model key configured, send a message to the assistant. Keep the returned `conversation_id` to continue the same conversation.
 
-## Main Endpoints
-    - Health
-        GET /health
-    - Chat
-        POST /chat
-        POST /chat/conversations
-        GET /chat/conversations
-        GET /chat/conversations/{conversation_id}
-    - Tasks
-        POST /tasks
-        GET /tasks
-        PATCH /tasks/{task_id}/status
-    - Notes
-        POST /notes
-        GET /notes/search?q=keyword
-
-## Example Requests
-- Create a Task
-```json
-{
-  "title": "Finish proposal",
-  "description": "Submit before Friday"
-}
-```
-- Chat with Agent
-```json
-{
-  "message": "Create a task called finish the README"
-}
-```
-- Continue Conversation
-```json
-{
-  "conversation_id": 1,
-  "message": "Now list all my tasks"
-}
-```
-
-## Demo Flow
-1. Start the server
-2. Open Swagger UI
-3. Create a conversation
-3. Send:
-    "Create a task called submit assignment"
-4. Then send:
-    "List all my tasks"
-5. Observe:
-    Task is created
-    Agent retrieves stored data
-    Conversation is persisted
-
-This demonstrates full agentic behavior.
-
-## Testing
-- Run:
 ```bash
-pytest
+curl -fsS "$BASE_URL/chat" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Save a note to bring a notebook to the design review."}'
 ```
-## Design Summary
-- The project follows a modular layered design:
-    Routes → HTTP handling
-    Services → business logic
-    Repositories → database access
-    Tools → agent actions
-    DB → persistence
-    Core → config, logging, exceptions
 
-## Limitations
-    Uses SQLite (not production-scalable)
-    No authentication/authorization
-    Depends on external LLM API
-    No rate limiting or background workers
+| Operation | Route |
+| --- | --- |
+| Register or sign in | `POST /auth/register`, `POST /auth/login` |
+| Send a chat message | `POST /chat` |
+| Create or list conversations | `POST /chat/conversations`, `GET /chat/conversations` |
+| Read conversation history | `GET /chat/conversations/{conversation_id}` |
+| Create, list, or update tasks | `POST /tasks`, `GET /tasks`, `PATCH /tasks/{task_id}/status` |
+| Save or search notes | `POST /notes`, `GET /notes/search?q=keyword` |
+| Check process or database health | `GET /health`, `GET /ready` |
 
-## Future Improvements
-    Add authentication (JWT)
-    Switch to PostgreSQL
-    Add Docker support
-    Implement async task queue
-    Add streaming responses
-    Improve observability and logging
+Chat, conversation, task, and note routes require a bearer token. Use a task status of `pending`, `in_progress`, or `completed`.
 
-## Conclusion
-This project demonstrates how to build an agentic AI system using FastAPI with clean architecture and real-world backend design principles. It goes beyond traditional chatbots by enabling action-oriented behavior, making it more aligned with modern AI applications.
+## Tests
+
+```bash
+uv run pytest
+```
+
+Tests use disposable SQLite databases and substitute model responses. They exercise the application contract independently of a live provider account.
+
+## Limitations and roadmap
+
+- SQLite supports a single local deployment. Evaluate a managed database and migrations before running multiple replicas.
+- Chat sends conversation context and tool results to the configured provider. Use synthetic data for demos. [Data handling](docs/data-handling.md)
+- Model-generated write actions can persist before a final reply arrives. Cached idempotency keys and an action log are candidates for a future version.
+- Model quality, provider latency, and tool-selection reliability vary by model and configuration.
+
+[Contribution guide](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [License](LICENSE)
