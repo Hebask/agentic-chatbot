@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
     "email-validator>=2.2,<3",
-    "fastapi>=0.115.6,<1",
+    "fastapi>=0.168.1,<1",
     "openai>=2.30,<3",
     "pwdlib[argon2,bcrypt]>=0.3,<1",
     "pydantic-settings>=2.7,<3",
